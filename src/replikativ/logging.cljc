@@ -21,6 +21,13 @@
      ;; ID + data only
      (log/info :datahike/connector {:config c})
 
+     ;; An exception under :error in the data becomes the record's error,
+     ;; so backends print its stack trace
+     (log/warn :datahike/gc \"Background GC failed\" {:error e})
+
+     ;; Level chosen at run time
+     (log/log (if retry? :warn :error) :datahike/op \"Failed\" {:error e})
+
      ;; Error logging + throw
      (log/raise \"Invalid input\" {:type :validation-error :input x})
 
@@ -29,55 +36,83 @@
   (:require [taoensso.trove :as trove])
   #?(:cljs (:require-macros [replikativ.logging])))
 
+(defn error-of
+  "The platform error (`Throwable`, `js/Error`) under `:error` in `data`, or
+   nil. The level macros hand it to Trove as the record's `:error`, so
+   backends print its stack trace. Not part of the API: the macros call it."
+  {:no-doc true}
+  [data]
+  (let [e (when (map? data) (get data :error))]
+    (when #?(:clj (instance? Throwable e) :cljs (instance? js/Error e))
+      e)))
+
+(defn- emit
+  "The `trove/log!` call for one log macro call `form`: with its line and
+   column, and with an error under `:error` in `data` lifted to the
+   record's `:error`."
+  [form level id msg data]
+  (let [{:keys [line column]} (meta form)
+        opts (cond-> {:level level}
+               (some? id) (assoc :id id)
+               (some? msg) (assoc :msg msg)
+               line (assoc :coords [line column]))]
+    (if (some? data)
+      (let [d (gensym "data") e (gensym "error")]
+        `(trove/log! ~(assoc opts
+                             :let [d data e `(error-of ~d)]
+                             :data `(if ~e (dissoc ~d :error) ~d)
+                             :error e)))
+      `(trove/log! ~opts))))
+
+(defn- emit-arity
+  "The arities the level macros share: `[msg]`, `[id msg-or-data]` (a
+   literal map is data) and `[id msg data]`."
+  [form level args]
+  (case (count args)
+    1 (emit form level nil (first args) nil)
+    2 (let [[id x] args]
+        (if (map? x)
+          (emit form level id nil x)
+          (emit form level id x nil)))
+    3 (let [[id msg data] args]
+        (emit form level id msg data))
+    (throw (ex-info "A log call takes [msg], [id msg-or-data] or [id msg data]"
+                    {:form form}))))
+
 (defmacro trace
-  ([msg]
-   `(trove/log! {:level :trace :msg ~msg}))
-  ([id msg-or-data]
-   (if (map? msg-or-data)
-     `(trove/log! {:level :trace :id ~id :data ~msg-or-data})
-     `(trove/log! {:level :trace :id ~id :msg ~msg-or-data})))
-  ([id msg data]
-   `(trove/log! {:level :trace :id ~id :msg ~msg :data ~data})))
+  {:arglists '([msg] [id msg-or-data] [id msg data])}
+  [& args]
+  (emit-arity &form :trace args))
 
 (defmacro debug
-  ([msg]
-   `(trove/log! {:level :debug :msg ~msg}))
-  ([id msg-or-data]
-   (if (map? msg-or-data)
-     `(trove/log! {:level :debug :id ~id :data ~msg-or-data})
-     `(trove/log! {:level :debug :id ~id :msg ~msg-or-data})))
-  ([id msg data]
-   `(trove/log! {:level :debug :id ~id :msg ~msg :data ~data})))
+  {:arglists '([msg] [id msg-or-data] [id msg data])}
+  [& args]
+  (emit-arity &form :debug args))
 
 (defmacro info
-  ([msg]
-   `(trove/log! {:level :info :msg ~msg}))
-  ([id msg-or-data]
-   (if (map? msg-or-data)
-     `(trove/log! {:level :info :id ~id :data ~msg-or-data})
-     `(trove/log! {:level :info :id ~id :msg ~msg-or-data})))
-  ([id msg data]
-   `(trove/log! {:level :info :id ~id :msg ~msg :data ~data})))
+  {:arglists '([msg] [id msg-or-data] [id msg data])}
+  [& args]
+  (emit-arity &form :info args))
 
 (defmacro warn
-  ([msg]
-   `(trove/log! {:level :warn :msg ~msg}))
-  ([id msg-or-data]
-   (if (map? msg-or-data)
-     `(trove/log! {:level :warn :id ~id :data ~msg-or-data})
-     `(trove/log! {:level :warn :id ~id :msg ~msg-or-data})))
-  ([id msg data]
-   `(trove/log! {:level :warn :id ~id :msg ~msg :data ~data})))
+  {:arglists '([msg] [id msg-or-data] [id msg data])}
+  [& args]
+  (emit-arity &form :warn args))
 
 (defmacro error
-  ([msg]
-   `(trove/log! {:level :error :msg ~msg}))
-  ([id msg-or-data]
-   (if (map? msg-or-data)
-     `(trove/log! {:level :error :id ~id :data ~msg-or-data})
-     `(trove/log! {:level :error :id ~id :msg ~msg-or-data})))
-  ([id msg data]
-   `(trove/log! {:level :error :id ~id :msg ~msg :data ~data})))
+  {:arglists '([msg] [id msg-or-data] [id msg data])}
+  [& args]
+  (emit-arity &form :error args))
+
+(defmacro log
+  "Logs at `level`, a keyword chosen at run time, e.g.
+   `(log/log (if retrying? :warn :error) :myapp/op \"Failed\" {:error e})`.
+   Otherwise as the level macros."
+  {:arglists '([level id msg-or-data] [level id msg data])}
+  [level & args]
+  (when-not (#{2 3} (count args))
+    (throw (ex-info "log takes [level id msg-or-data] or [level id msg data]" {:form &form})))
+  (emit-arity &form level args))
 
 (defmacro raise
   "Logging an error and throwing an exception with message and structured data.

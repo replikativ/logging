@@ -39,6 +39,30 @@ Require the namespace:
 
 Using a namespaced keyword ID is recommended and follows the `:project/component` convention, e.g. `:datahike/connector`, `:konserve/filestore`, `:kabel/client`. The 1-arity form without an ID is supported for backwards compatibility.
 
+Each call passes its source line and column to trove.
+
+### Exceptions
+
+An exception (`Throwable`, `js/Error`) under `:error` in the data becomes the
+record's error, which backends print with its stack trace; the rest of the map
+stays the data:
+
+```clojure
+(catch Exception e
+  (log/warn :myapp/gc "Background GC failed" {:error e :store id}))
+```
+
+Anything else under `:error` (a message string, say) stays in the data.
+
+### Level chosen at run time
+
+```clojure
+(log/log (if retrying? :warn :error) :myapp/op "Request failed" {:error e})
+```
+
+`log` takes the level and then the same `[id msg-or-data]` or `[id msg data]`
+arguments as the level macros.
+
 ### Error logging + throw
 
 `raise` logs at error level and throws an `ex-info`:
