@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Only fill the disposable container's 8 MiB tmpfs, never a host mount.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+args=()
+extra=()
+if [[ ${1:-} == --index ]]; then
+  args=(-A:lmdb)
+  lib=${KONSERVE_LMDB_LIB:-/usr/lib/$(uname -m)-linux-gnu/liblmdb.so.0}
+  test -f "$lib"
+  extra=(--tmpfs /cache:size=8m -v "$lib:/liblmdb.so.0:ro" -e KONSERVE_LMDB_LIB=/liblmdb.so.0)
+fi
+cp=$(clojure -Spath "${args[@]}")
+IFS=: read -ra paths <<<"$cp"
+mounts=(-v "$PWD/src:/source:ro")
+for path in "${paths[@]}"; do
+  if [[ $path == *.jar ]]; then mounts+=(-v "$path:/jars/${path##*/}:ro"); fi
+  if [[ -f "$path/konserve_lmdb/native.clj" ]]; then mounts+=(-v "$path:/lmdb:ro"); fi
+done
+docker run -i --rm --network none --memory 512m --cpus 1 --tmpfs /journal:size=8m \
+  "${extra[@]}" "${mounts[@]}" --entrypoint java "${JAVA_IMAGE:-eclipse-temurin:25-jre}" \
+  -Xmx320m --enable-native-access=ALL-UNNAMED -XX:TieredStopAtLevel=1 -cp '/source:/lmdb:/jars/*' clojure.main - <<'CLJ'
+(require '[replikativ.logging.journal :as journal])
+(let [{:keys [stats sink stop!]} (journal/start! "/journal")
+      full (java.io.File. "/journal/fill")
+      wait! (fn [k] (loop [n 100]
+                      (if (pos? (k (stats))) true
+                          (when (pos? n) (Thread/sleep 50) (recur (dec n))))))]
+  (try
+    (with-open [s (java.io.FileOutputStream. full)]
+      (let [buf (byte-array 4096)]
+        (try (dotimes [_ 2050] (.write s buf))
+             (catch java.io.IOException e (println (.getMessage e))))))
+    (sink {:time 1 :kind ::lost})
+    (assert (wait! :dropped) (stats))
+    (println :full (stats))
+    (assert (.delete full))
+    (sink {:time 2 :kind ::after})
+    (assert (wait! :written) (stats))
+    (println :recovered (stats))
+    (finally (stop!)))
+  (assert (= [[::after]] (journal/project-reduce "/journal" 0 3 [[:kind]] conj []))))
+(when (System/getenv "KONSERVE_LMDB_LIB")
+  (let [refresh (requiring-resolve 'replikativ.logging.index/refresh!)
+        full (java.io.File. "/cache/fill")]
+    (try (with-open [out (java.io.FileOutputStream. full)]
+           (.write out (byte-array 8388608)))
+         (catch java.io.IOException _))
+    (assert (zero? (.getUsableSpace full)))
+    (assert (= :konserve-lmdb/lock-capacity
+               (try (refresh "/journal" "/cache") nil
+                    (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+    (assert (.delete full))
+    (assert (= 1 (refresh "/journal" "/cache")))
+    (assert (zero? (refresh "/journal" "/cache")))
+    (println :index-recovered)))
+CLJ
