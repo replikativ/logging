@@ -103,19 +103,17 @@ The handler records time, level, source, event ID, Run UUID and exception
 class when available. Opt in to specific additional values per field.
 Sinks run inline, so keep them short.
 
-The optional LMDB sink requires JDK 22+, native LMDB and
-`org.replikativ/konserve-lmdb` 0.1.21. From this checkout use
-`clojure -M:lmdb`. Set `KONSERVE_LMDB_LIB` to the absolute shared library
-path if necessary. Give each process its own private directory on local
+Use the rotating EDN journal in application JVMs. It writes ordinary files
+and can skip an incomplete line after an interrupted batch. Give each process its own private directory on local
 storage with a separate disk quota.
 
 ```clojure
 (require '[replikativ.logging :as log]
          '[replikativ.logging.diagnostics :as diagnostics]
-         '[replikativ.logging.lmdb :as lmdb]
+         '[replikativ.logging.journal :as journal]
          '[taoensso.trove :as trove])
 
-(def writer (lmdb/start! "/var/log/example/diagnostics"))
+(def writer (journal/start! "/var/log/example/diagnostics"))
 (def h (diagnostics/handler
         {:sinks [(:sink writer)]
          :fields {:stage #{:post :acknowledge}
@@ -144,21 +142,33 @@ For interactive diagnosis, start a separate local JVM on the same host
 read-only projection over the half-open interval in milliseconds.
 
 ```clojure
-(require '[replikativ.logging.lmdb :as lmdb])
+(require '[replikativ.logging.journal :as journal])
 (let [end (System/currentTimeMillis)]
-  (lmdb/project-reduce "/var/log/example/diagnostics" (- end 3600000) end
+  (journal/project-reduce "/var/log/example/diagnostics" (- end 3600000) end
                        [[:kind] [:level]]
                        (fn [counts pair] (update counts pair (fnil inc 0))) {}))
 ```
 
-LMDB readers participate in locking. Keep reductions short because they
-defer rotation and can cause dropped batches. Avoid network mounts.
-The writer queues up to 1,024 records by default and retains seven
-segments including the active one. On writes it rotates after a day or
-when the file reaches half the 64 MiB map size. These are rotation
-thresholds, not hard retention or disk guarantees. Monitor `:dropped`,
-`:failures` and `:alive?`. Overflow and storage failures lose events.
+The journal scans retained files. Rotation may remove a file during a scan.
+By default the writer queues 1,024 records and keeps seven segments.
+It rotates on writes after a day or around 64 MiB. Monitor `:dropped`,
+`:failures` and `:alive?`. Overflow and failed batches can lose records.
 Keep billing and audit records in durable application storage.
+
+### Optional LMDB collector
+
+Use `replikativ.logging.lmdb` only in a separate, disposable process.
+**A full filesystem can cause native LMDB to terminate the JVM with SIGBUS.**
+A background thread offers no protection from this. The collector exposes
+the same start and projection functions for an independent index directory.
+Use a separate local reader JVM for projections. Readers defer rotation,
+which can drop batches. Avoid network mounts. Rotation starts at half the
+configured map size. Install native LMDB and use JDK 22+ with
+`clojure -M:lmdb` or add `org.replikativ/konserve-lmdb` 0.1.21.
+
+Run `bin/check-full-disk` with Docker to verify that the EDN writer reports
+dropped batches and resumes after space becomes available. The test fills
+only an 8 MiB disposable tmpfs.
 
 Run both test suites with `clojure -M:lmdb:test -d test -d test-lmdb`.
 

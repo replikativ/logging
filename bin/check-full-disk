@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Only fill the disposable container's 8 MiB tmpfs, never a host mount.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cp=$(clojure -Spath)
+IFS=: read -ra paths <<<"$cp"
+mounts=(-v "$PWD/src:/source:ro")
+for path in "${paths[@]}"; do
+  if [[ $path == *.jar ]]; then mounts+=(-v "$path:/jars/${path##*/}:ro"); fi
+done
+docker run -i --rm --network none --memory 512m --cpus 1 --tmpfs /journal:size=8m \
+  "${mounts[@]}" --entrypoint java "${JAVA_IMAGE:-eclipse-temurin:25-jre}" \
+  -Xmx256m -XX:TieredStopAtLevel=1 -cp '/source:/jars/*' clojure.main - <<'CLJ'
+(require '[replikativ.logging.journal :as journal])
+(let [{:keys [stats sink stop!]} (journal/start! "/journal")
+      full (java.io.File. "/journal/fill")
+      wait! (fn [k] (loop [n 100]
+                      (if (pos? (k (stats))) true
+                          (when (pos? n) (Thread/sleep 50) (recur (dec n))))))]
+  (try
+    (with-open [s (java.io.FileOutputStream. full)]
+      (let [buf (byte-array 4096)]
+        (try (dotimes [_ 2050] (.write s buf))
+             (catch java.io.IOException e (println (.getMessage e))))))
+    (sink {:time 1 :kind ::lost})
+    (assert (wait! :dropped) (stats))
+    (println :full (stats))
+    (assert (.delete full))
+    (sink {:time 2 :kind ::after})
+    (assert (wait! :written) (stats))
+    (println :recovered (stats))
+    (finally (stop!)))
+  (assert (= [[::after]] (journal/project-reduce "/journal" 0 3 [[:kind]] conj []))))
+CLJ
