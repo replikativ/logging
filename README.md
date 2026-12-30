@@ -155,20 +155,51 @@ It rotates on writes after a day or around 64 MiB. Monitor `:dropped`,
 `:failures` and `:alive?`. Overflow and failed batches can lose records.
 Keep billing and audit records in durable application storage.
 
-### Optional LMDB collector
+### Indexed queries from an operator REPL
 
-Use `replikativ.logging.lmdb` only in a separate, disposable process.
-**A full filesystem can cause native LMDB to terminate the JVM with SIGBUS.**
-A background thread offers no protection from this. The collector exposes
-the same start and projection functions for an independent index directory.
-Use a separate local reader JVM for projections. Readers defer rotation,
-which can drop batches. Avoid network mounts. Rotation starts at half the
-configured map size. Install native LMDB and use JDK 22+ with
-`clojure -M:lmdb` or add `org.replikativ/konserve-lmdb` 0.1.21.
+For repeated queries, SSH to the host and run `clojure -M:lmdb` from this
+checkout with JDK 22+ and native LMDB installed. Use a private local cache
+directory per instance on operator storage, outside the application quota.
+The operator needs read access to the journal and write access to the cache.
+The application needs no additional dependencies or network listener.
 
-Run `bin/check-full-disk` with Docker to verify that the EDN writer reports
-dropped batches and resumes after space becomes available. The test fills
-only an 8 MiB disposable tmpfs.
+```clojure
+(require '[replikativ.logging.index :as index])
+(def source "/var/log/example/diagnostics")
+(def cache "/var/cache/example/diagnostics") ; create first, mode 0700
+
+;; Optional prewarm. Returns the number of new records.
+(index/refresh! source cache)
+
+(let [end (System/currentTimeMillis)]
+  (index/project-reduce source cache (- end 3600000) end
+                        [[:kind] [:stage] [:reason]]
+                        (fn [counts key] (update counts key (fnil inc 0))) {}))
+```
+
+Each query first indexes complete new lines and expires records for segments
+that rotated away. The first query reads all retained files. Later queries
+seek to saved byte offsets and project only the requested fields from LMDB.
+Each batch commits its offset and rows together. Matching timestamps remain
+distinct. Results follow segment order, then time and byte position. Use
+the direct journal reader for exact append order. Retry a query if rotation
+removes a file during refresh.
+
+Use one reader at a time per cache. Source segments must be append-only.
+The index has a 4 GiB map limit. It is disposable and can retain sensitive
+data, including expired records on free pages. Remove the dedicated cache
+when decommissioning an instance, after stopping readers. Keep the journal
+on local storage and use the direct reader if cache storage is unavailable.
+
+The separate `replikativ.logging.lmdb/start!` API is for a dedicated collector
+that receives sanitized events directly. Its readers defer rotation, which
+can drop batches. The indexed journal above does not lock the application
+writer. The pinned LMDB revision reserves Linux lock-table space before
+mapping. Keep native failures isolated from application processes.
+
+Run `bin/check-full-disk` with Docker to exercise journal recovery, or
+`bin/check-full-disk --index` on Linux to also exhaust a separate cache.
+Only disposable 8 MiB tmpfs mounts are filled.
 
 Run both test suites with `clojure -M:lmdb:test -d test -d test-lmdb`.
 

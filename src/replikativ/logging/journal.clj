@@ -3,10 +3,10 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [replikativ.logging.writer :as writer])
-  (:import [java.io File]
+  (:import [java.io BufferedInputStream ByteArrayOutputStream File]
            [java.nio.file Files LinkOption StandardOpenOption]))
 
-(defn- segments [^File dir]
+(defn ^:no-doc segments [^File dir]
   (sort-by #(.getName ^File %)
            (filter #(and (re-matches #"events-[0-9]{19}\.edn" (.getName ^File %))
                          (Files/isRegularFile (.toPath ^File %) (into-array LinkOption [LinkOption/NOFOLLOW_LINKS])))
@@ -35,22 +35,43 @@
   [path & opts]
   (apply writer/start! append! (constantly nil) path opts))
 
+(defn ^:no-doc reduce-lines
+  "Read complete LF-terminated records in a fixed byte window. Pass the next
+   byte offset to step even for blank or damaged lines. Leave a partial last
+   record for the next scan."
+  [^File file start end step init]
+  (with-open [ch (Files/newByteChannel (.toPath file)
+                                       (into-array java.nio.file.OpenOption [StandardOpenOption/READ LinkOption/NOFOLLOW_LINKS]))
+              in (BufferedInputStream. (java.nio.channels.Channels/newInputStream
+                                        (.position ch start)))]
+    (let [line (ByteArrayOutputStream.)]
+      (loop [pos (long start) acc init]
+        (if (>= pos end)
+          acc
+          (let [b (.read in)]
+            (cond
+              (= -1 b) acc
+              (= 10 b)
+              (let [row (try (edn/read-string (.toString line "UTF-8"))
+                             (catch RuntimeException _ nil))
+                    v (step acc (inc pos) (when (int? (:time row)) row))]
+                (.reset line)
+                (if (reduced? v) @v (recur (inc pos) v)))
+              :else (do (.write line b) (recur (inc pos) acc)))))))))
+
 (defn project-reduce
   "Scan retained EDN lines in [from-ms,to-ms). Ignore incomplete lines left
    by interrupted writes. A concurrent rotation may remove an older file."
   [path from-ms to-ms paths f init]
   (reduce
-   (fn [acc file]
-     (if-let [reader (try (io/reader file :encoding "UTF-8")
-                          (catch java.io.FileNotFoundException e
-                            (when (.exists ^File file) (throw e))))]
-       (with-open [r reader]
-         (reduce (fn [a line]
-                   (let [row (try (edn/read-string line) (catch RuntimeException _ nil))
-                         t (:time row)]
-                     (if (and (integer? t) (<= from-ms t) (< t to-ms))
-                       (let [v (f a (mapv #(get-in row %) paths))]
-                         (if (reduced? v) (reduced v) v))
-                       a)))
-                 acc (line-seq r))) acc))
+   (fn [acc ^File file]
+     (try
+       (reduce-lines file 0 (.length file)
+                     (fn [a _ row]
+                       (if (and row (<= from-ms (:time row)) (< (:time row) to-ms))
+                         (let [v (f a (mapv #(get-in row %) paths))]
+                           (if (reduced? v) (reduced v) v))
+                         a)) acc)
+       (catch java.nio.file.NoSuchFileException e
+         (if (.exists file) (throw e) acc))))
    init (segments (io/file path))))

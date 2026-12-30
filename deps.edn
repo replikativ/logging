@@ -2,7 +2,8 @@
  :deps {org.clojure/clojure {:mvn/version "1.12.4"}
         com.taoensso/trove {:mvn/version "1.1.0"}}
  :aliases {:lmdb   {:extra-paths ["test-lmdb"]
-                    :extra-deps {org.replikativ/konserve-lmdb {:mvn/version "0.1.21"}}
+                    :extra-deps {org.replikativ/konserve-lmdb {:git/url "https://github.com/replikativ/konserve-lmdb.git"
+                                                              :git/sha "7b22d202b842b92f9e1acf694003861a9be4a63e"}}
                     :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
            :test   {:extra-paths ["test"]
                    :extra-deps {io.github.cognitect-labs/test-runner {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
