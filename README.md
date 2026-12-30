@@ -95,6 +95,73 @@ This library delegates to trove, which supports pluggable backends. By default, 
 
 See the [trove documentation](https://github.com/taoensso/trove) for details on backend configuration.
 
+## Optional JVM diagnostics
+
+Use a Trove handler to collect structured events without retaining free text,
+stack traces or arbitrary event data. Keep namespace and event IDs static.
+The handler records time, level, source, event ID, Run UUID and exception
+class when available. Opt in to specific additional values per field.
+Sinks run inline, so keep them short.
+
+The optional LMDB sink requires JDK 22+, native LMDB and
+`org.replikativ/konserve-lmdb` 0.1.21. From this checkout use
+`clojure -M:lmdb`. Set `KONSERVE_LMDB_LIB` to the absolute shared library
+path if necessary. Give each process its own private directory on local
+storage with a separate disk quota.
+
+```clojure
+(require '[replikativ.logging :as log]
+         '[replikativ.logging.diagnostics :as diagnostics]
+         '[replikativ.logging.lmdb :as lmdb]
+         '[taoensso.trove :as trove])
+
+(def writer (lmdb/start! "/var/log/example/diagnostics"))
+(def h (diagnostics/handler
+        {:sinks [(:sink writer)]
+         :fields {:stage #{:post :acknowledge}
+                  :exception #{"java.io.IOException"}}}))
+
+(binding [trove/*log-fn* (:log-fn h)]
+  (log/warn ::slow {:stage :post})
+  ;; Capture up to 100 matching events over the next minute.
+  ((:trace! h) #{::timing} 60000 100)
+  (log/debug ::timing {:stage :acknowledge}))
+
+((:stats writer))
+((:stats h))
+;; At shutdown, after removing the handler
+((:stop! writer))
+```
+
+The application owns installation and teardown. The default levels are
+info through fatal. A trace temporarily admits selected event IDs, up to
+one hour and 100,000 events. Stop early with `((:stop-trace! h))`. Passing
+`:next trove/*log-fn*` at construction also forwards **original** events
+to the previous backend, including any sensitive payloads.
+
+For interactive diagnosis, start a separate local JVM on the same host
+(for example over SSH). Count recent events by kind and level with a
+read-only projection over the half-open interval in milliseconds.
+
+```clojure
+(require '[replikativ.logging.lmdb :as lmdb])
+(let [end (System/currentTimeMillis)]
+  (lmdb/project-reduce "/var/log/example/diagnostics" (- end 3600000) end
+                       [[:kind] [:level]]
+                       (fn [counts pair] (update counts pair (fnil inc 0))) {}))
+```
+
+LMDB readers participate in locking. Keep reductions short because they
+defer rotation and can cause dropped batches. Avoid network mounts.
+The writer queues up to 1,024 records by default and retains seven
+segments including the active one. On writes it rotates after a day or
+when the file reaches half the 64 MiB map size. These are rotation
+thresholds, not hard retention or disk guarantees. Monitor `:dropped`,
+`:failures` and `:alive?`. Overflow and storage failures lose events.
+Keep billing and audit records in durable application storage.
+
+Run both test suites with `clojure -M:lmdb:test -d test -d test-lmdb`.
+
 ## License
 
 Copyright 2026 replikativ
