@@ -1,7 +1,10 @@
 {:paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.4"}
         com.taoensso/trove {:mvn/version "1.1.0"}}
- :aliases {:test   {:extra-paths ["test"]
+ :aliases {:lmdb   {:extra-paths ["test-lmdb"]
+                    :extra-deps {org.replikativ/konserve-lmdb {:mvn/version "0.1.21"}}
+                    :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
+           :test   {:extra-paths ["test"]
                    :extra-deps {io.github.cognitect-labs/test-runner {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
                    :main-opts ["-m" "cognitect.test-runner"]
                    :exec-fn cognitect.test-runner.api/test}
