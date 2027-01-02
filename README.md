@@ -65,7 +65,8 @@ arguments as the level macros.
 
 ### Error logging + throw
 
-`raise` logs at error level and throws an `ex-info`:
+`raise` logs at error level and throws an `ex-info`. Strings are taken as they
+are, and so is what a call of `str` or `pr-str` gives; other values are printed:
 
 ```clojure
 (log/raise "Invalid input: " x {:type :validation-error :input x})

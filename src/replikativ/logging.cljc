@@ -117,18 +117,19 @@
 (defmacro raise
   "Logging an error and throwing an exception with message and structured data.
    Arguments:
-   - Any number of strings that describe the error
+   - Any number of strings that describe the error. Anything else is printed with
+     `pr-str`, except for a call of `str` or `pr-str`, which gives text already
    - Last argument is a map of data that helps understanding the source of the error"
   [& fragments]
-  (let [msgs (butlast fragments)
-        data (last fragments)
+  (let [text? (fn [m] (or (string? m) (and (seq? m) (contains? '#{str pr-str} (first m)))))
         coords [(:line (meta &form)) (:column (meta &form))]]
-    `(do
+    `(let [msg# (str ~@(map (fn [m] (if (text? m) m (list 'pr-str m))) (butlast fragments)))
+           data# ~(last fragments)]
        (trove/log! {:level :error
-                    :msg (str ~@(map (fn [m] (if (string? m) m (list 'pr-str m))) msgs))
-                    :data ~data
+                    :msg msg#
+                    :data data#
                     :coords ~coords})
-       (throw (ex-info (str ~@(map (fn [m] (if (string? m) m (list 'pr-str m))) msgs)) ~data)))))
+       (throw (ex-info msg# data#)))))
 
 (defmacro with-timing
   "Execute body and log duration at specified level. Returns the result of body."

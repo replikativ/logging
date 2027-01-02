@@ -56,3 +56,13 @@
                             (log/log (level-of false) ::id {:n 2})))]
     (is (= [:warn "retrying" {:n 1}] [(:level a) (:msg a) (:data a)]))
     (is (= [:error nil {:n 2}] [(:level b) (:msg b) (:data b)]))))
+
+(deftest raised-messages
+  (let [message (fn [f] (try (f) (catch #?(:clj Exception :cljs :default) e [(ex-message e) (ex-data e)])))
+        x "a b"]
+    (is (= ["Bad \"a b\", not :k" {:x "a b"}] (message #(log/raise "Bad " x ", not " :k {:x x}))))
+    (is (= ["Bad a b." {}] (message #(log/raise (str "Bad " x ".") {}))) "text is not quoted again")
+    (is (= ["Bad \"a b\"" {}] (message #(log/raise "Bad " (pr-str x) {}))))
+    (let [n (atom 0)]
+      (capture #(message (fn [] (log/raise "Bad" {:n (swap! n inc)}))))
+      (is (= 1 @n) "data is evaluated once"))))
